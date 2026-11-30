@@ -704,6 +704,17 @@ impl Presenter {
             if src != vk::Image::null() && !props.optimal_tiling_features.contains(vk::FormatFeatureFlags::BLIT_SRC) {
                 return Err(Failed(format!("present source format {fmt:?} cannot be blitted")));
             }
+            // The submission thread still has the last present (`Queued::run`): its vkQueueSubmit
+            // takes `fence` and its vkQueuePresentKHR takes `swapchain`, and both parameters must be
+            // externally synchronized (Vulkan spec, "Threading Behavior"), so neither the fence check
+            // nor the acquire below may run beside it. Not waited for either, for the reason the
+            // fence check gives: this frame is not shown. While it is queued its fence cannot be
+            // signaled yet, so only the time between its submit and its present's return skips a
+            // frame that the fence check alone would have shown.
+            if lock_out(&self.out.0).queued > 0 {
+                self.skipped += 1;
+                return Ok(());
+            }
             // The previous blit (and the frame before it on this queue) is done long since, as a
             // rule; its semaphores and command buffer are free again after this.
             if self.in_flight {
@@ -887,8 +898,9 @@ struct Out {
 
 /// One present for the submission thread: the blit's submission, then vkQueuePresent on the
 /// semaphore it signals, both under the queue lock, as `show` did on the renderer before. The
-/// renderer keeps acquire and recording: acquire never waits (timeout 0), and the command buffer,
-/// semaphores and fence are reused only once `fence` says the blit is done.
+/// renderer keeps acquire and recording: acquire never waits (timeout 0) and runs only once no
+/// `Queued` is left (`Out::queued`, as the swapchain needs external synchronization), and the
+/// command buffer, semaphores and fence are reused only once `fence` says the blit is done.
 struct Queued {
     /// The present id (VK_KHR_present_id), when present waits are on.
     id: Option<u64>,

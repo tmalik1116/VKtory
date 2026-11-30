@@ -285,10 +285,6 @@ to translate or compile new shaders are exempt and reported separately.
 - **Known:** first baseline on 2026-11-30 (house, 52 world s; core checks, thread safety and shader checks, errors
   only): 28 distinct errors (most fixed since by PRs #18-#28; what is left is listed). RADV accepts all of them today, which is why nothing looked wrong. Until each is fixed
   it stays on this list, and the validation run accepts only the errors listed here. Remove a line with its fix.
-  - Thread safety: the live and submit threads use the same objects at the same time: a swapchain
-    (`vkQueuePresentKHR` vs `vkAcquireNextImageKHR`) and a fence (`vkGetFenceStatus`/`vkResetFences` vs
-    `vkQueueSubmit`). Which object a run hits depends on timing (`UNASSIGNED-Threading-MultipleThreads-Write`,
-    `-Read`).
   - Features used but not enabled: compute shader derivatives (`VkShaderModuleCreateInfo-pCode-08740`, `-08742`),
     mesh/task shader derivatives (`RuntimeSpirv-meshAndTaskShaderDerivatives-10153`).
   - Descriptor limits: every stage counts 12,910,592 resources against `maxPerStageResources` 8,388,606

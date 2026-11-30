@@ -167,3 +167,17 @@ measurements below, full screen + VRR as the normal way the game runs.
   events arrive with ms of jitter. They give the latency to the display and the interval spread, but cannot prove
   VRR cadence; VRR_ENABLED does that. VK_EXT_present_timing (offered) would give real display times if needed.
 - **The maintainer's eye decides** (smoothness is subjective, maintainer 2026-11-29): the play build goes to the maintainer.
+
+## Handing the present to the submission thread: the fence and swapchain stay in use until it has run (2026-11-30)
+
+- **Cause:** `show` sets `in_flight` when it hands the blit to the submission thread, before that thread has called
+  `vkQueueSubmit(.., fence)` and `vkQueuePresentKHR(swapchain)`. The next `show` then called `vkGetFenceStatus`/
+  `vkResetFences` and `vkAcquireNextImageKHR` while the other thread could still be inside those calls. The fence
+  and the swapchain are externally synchronized parameters (Vulkan spec, "Threading Behavior"); a signaled fence
+  does not mean the present has returned. RADV accepted it, so nothing showed on screen.
+- **How to recognise it:** `UNASSIGNED-Threading-MultipleThreads-Read`/`-Write` under the validation layer, naming
+  threads `vkback-live` and `vkback-submit`. Measured on an RX 6800 XT (RDNA2, Mesa 26.3.1), base commit ac9badb, one
+  run with thread-safety checks: three reports, all `VkFence` (`vkGetFenceStatus` vs `vkQueueSubmit`). The swapchain
+  pair did not fire in that run (timing-dependent).
+- **What holds:** the renderer touches the fence and the swapchain only when `Out::queued` is 0 (comment at the check in
+  `show`).
