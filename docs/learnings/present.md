@@ -10,6 +10,27 @@
   each frame is shown when it is ready (48-165 Hz on the LG; below that amdgpu repeats frames). No windowed mode any
   more. Details and numbers: "Pacing: vsync, full screen, VRR" below.
 
+## Present planes: the Series S version (2026-12-02)
+
+- **The Series S version presents two planes; the Series X version one.** A per-frame log of the Present call
+  and the textures the frame hands to the display (barrier layout 31), Seen on: 8610484 (RX 6800 XT): Series X
+  names one 3840x2160 R8G8B8A8_UNORM texture in both; Series S's call names its 1920x1080 R8G8B8A8_UNORM frame
+  (plane 0, `planes` = 2) and the same barrier also hands over a 3840x2160 R8G8B8A8_UNORM texture: subtitles,
+  prompts and menus, cleared to (0, 0, 0, 0) and transparent elsewhere (11.6% non-zero). Each version alternates
+  two such sets of buffers frame by frame.
+- **Why Series S was black on every card:** the window showed the last texture handed over (`present_hint`),
+  which for Series S is that top plane. A pixel probe frame showed the title's last draw writing the 1920x1080
+  frame with the right colours; the shown source was the 3840x2160 texture with only a subtitle block in it.
+- **The top plane is premultiplied** (measured, not documented): over 137k non-zero sampled texels no colour
+  channel is above its alpha. vkback blends it ONE, ONE_MINUS_SRC_ALPHA over the letterboxed frame
+  (present/plane.rs: a linear blit to the letterbox size, a copy to a buffer, the overlay panel's blend draw).
+- **Not known:** where the console places and how it scales each plane, and in which space its display blends
+  (victory-gpu's `Plane` struct holds only token, count and resources; the rest of the plane parameters is not
+  read). Both planes are taken to fill the screen, which matches the subtitle position seen.
+- **Tool note:** a `<shot>.trace` frame in the Series X version lost the device twice (GPUVM fault in the
+  32-bit window, presents 1666 and 1780) while untraced runs did not; the planes were read from the log
+  line instead.
+
 ## Earlier state (2026-11-27)
 
 - Done and in greenfield/main (c51a0cb4): vkback presents into the title's own Wine window

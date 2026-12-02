@@ -2,7 +2,7 @@
 use super::*;
 
 impl Live {
-    pub(super) fn present(&mut self, resources: &[u64]) {
+    pub(super) fn present(&mut self, resources: &[u64], planes: u32) {
         // The frame's slot reads are done: count the held ones it touched (`heldread`).
         self.be.held_read_present();
         // Debug trigger files are polled by `triggers.rs`, off this thread; take their bits once. A bit can come
@@ -228,13 +228,33 @@ impl Live {
         let t0 = crate::tick::Tick::now();
         let complete = self.be.pipelines_at_present(&mut *self.log);
         self.be.pf("present: pipelines (compile hold, collect, warm-up, sweep)", t0);
-        let Some(&src) = self.present_hint.as_ref().or(resources.first()) else { return };
+        // What the window shows. The Present call names plane 0's resources (victory-gpu records no
+        // other plane's); the textures the frame handed to the display (layout 31) are every plane's.
+        // Plane 0 is the call's resource when the frame handed it over; another texture handed over
+        // with it while the call has several planes is the plane above (the Series S version's
+        // subtitle and menu plane, present/plane.rs). Otherwise the last texture handed over, as
+        // before (the call's own resource was not the drawn image then, live2-d).
+        let shown_now = std::mem::take(&mut self.display_now);
+        let (src, over) = match resources.first() {
+            Some(&c) if shown_now.contains(&c) => (Some(c), if planes >= 2 { shown_now.iter().rev().copied().find(|&r| r != c) } else { None }),
+            first => (self.present_hint.or(first.copied()), None),
+        };
+        // Logged when the planes' sizes or formats change (the title alternates buffers every frame).
+        let shape = |r: Option<u64>| r.and_then(|r| self.be.image_info(r));
+        let key = (planes, shape(src), shape(over));
+        if key != self.planes_logged {
+            self.planes_logged = key;
+            let desc = |r: Option<u64>| r.map(|r| shape(Some(r)).map(|(w, h, f)| format!("{r:#x} {w}x{h} {f:?}")).unwrap_or_else(|| format!("{r:#x} (no image)"))).unwrap_or_else(|| "none".into());
+            (self.log)(&format!("vkback live: present {}: {planes} plane(s); shown {}, blended over it {}", self.stats.presents, desc(src), desc(over)));
+        }
+        let Some(src) = src else { return };
         let Some((img, w, h, fmt)) = self.be.image_of(src) else { return };
+        let over = over.and_then(|o| self.be.image_of(o));
         if self.lag > self.lag_limit || !complete {
             return;
         }
         let t0 = crate::tick::Tick::now();
-        if self.be.show_title(img, w, h, fmt, &mut *self.log) {
+        if self.be.show_title(img, w, h, fmt, over, &mut *self.log) {
             self.stats.shown += 1;
         }
         self.be.pf("present: window show (acquire, record the blit)", t0);

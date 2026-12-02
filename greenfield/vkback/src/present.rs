@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 
 mod blend;
+mod plane;
 mod line;
 mod lookback;
 mod overlay;
@@ -24,7 +25,8 @@ mod xcb;
 /// What a present shows: the title's frame (with the compile line over it for a moment after a
 /// wait, `line`), or the last one shown with the compile line over it (`pipewait`).
 pub enum Source<'a> {
-    Title { src: vk::Image, w: u32, h: u32, fmt: vk::Format, line: Option<(&'a str, usize, usize)> },
+    /// `over`: a second present plane, blended over the frame (present/plane.rs).
+    Title { src: vk::Image, w: u32, h: u32, fmt: vk::Format, over: Option<(vk::Image, u32, u32, vk::Format)>, line: Option<(&'a str, usize, usize)> },
     Overlay { text: &'a str, done: usize, total: usize },
 }
 
@@ -191,6 +193,10 @@ struct Presenter {
     /// The overlay's blend draw for the swapchain of the moment (none: it could not be made; the
     /// held frame is shown without the line, said once on stderr).
     blend: Option<blend::Blend>,
+    /// A second present plane's scaled copy (present/plane.rs); made at its first use.
+    plane: Option<plane::Plane>,
+    /// The second plane could not be shown (said once on stderr).
+    plane_failed: bool,
     /// The area-filter downscale (scale.rs); none: not made, the bilinear blit is used.
     scale: Option<scale::Scale>,
     /// The swapchain's colour space (logged with the title frame's format).
@@ -270,6 +276,8 @@ impl Presenter {
                 held_full: false,
                 panel: None,
                 blend: None,
+                plane: None,
+                plane_failed: false,
                 scale: match scale::Scale::new(d) {
                     Ok(s) => Some(s),
                     Err(e) => {
@@ -372,6 +380,7 @@ impl Presenter {
             self.size_ring(d);
             // The device is idle (above): no present uses the old draw's views.
             self.blend = None;
+            self.plane = None;
             if self.keep {
                 match blend::Blend::new(&d.dev, &self.images, f.format) {
                     Ok(b) => self.blend = Some(b),
@@ -474,7 +483,7 @@ impl Presenter {
         let (ew, eh) = (self.extent.width, self.extent.height);
         unsafe {
             match *what {
-                Source::Title { src, w, h, fmt, line } => {
+                Source::Title { src, w, h, fmt, over, line } => {
                     // Keep the aspect ratio: letterbox into the window.
                     let (ww, wh) = (ew as f32, eh as f32);
                     let s = (ww / w as f32).min(wh / h as f32);
@@ -558,6 +567,14 @@ impl Presenter {
                     }
                     // The line stays on for a moment after a wait (pipewait `LINGER`); the held copy
                     // above is the clean picture.
+                    if let Some(o) = over {
+                        // A frame without its second plane, rather than none.
+                        if let Err(e) = self.blend_plane(d, cb, idx, dst, o, (ox as u32, oy as u32, bw as u32, bh as u32))
+                            && !std::mem::replace(&mut self.plane_failed, true)
+                        {
+                            eprintln!("vkback live: {e}; the frame is shown without its second plane");
+                        }
+                    }
                     if let Some((text, done, total)) = line {
                         self.draw_line(d, cb, idx, dst, text, done, total)?;
                     }
@@ -877,6 +894,7 @@ impl Drop for Presenter {
             }
             self.ring.clear();
             self.blend = None;
+            self.plane = None;
             self.scale = None;
             if self.swapchain != vk::SwapchainKHR::null() {
                 self.swap_fn.destroy_swapchain(self.swapchain, None);

@@ -233,6 +233,11 @@ pub struct Live {
     /// The texture the frame's last barrier hands to the display (layout 31): what the title
     /// presents. The Present call's own resource is not the image drawn to (live2-d).
     present_hint: Option<u64>,
+    /// Every texture handed to the display (layout 31) since the last present, in barrier order.
+    display_now: Vec<u64>,
+    /// The present's plane count and the (size, format) of the textures shown and blended over it,
+    /// as last logged.
+    planes_logged: (u32, Option<(u32, u32, ash::vk::Format)>, Option<(u32, u32, ash::vk::Format)>),
     rdc_on: bool,
     /// `<shot>.toggle`: runtime switches set mid-run (switches.rs).
     toggles: crate::switches::Toggles,
@@ -355,6 +360,8 @@ impl Live {
             wait_stats: (0, 0),
             trace: None,
             present_hint: None,
+            display_now: Vec::new(),
+            planes_logged: (0, None, None),
             rdc_on: false,
             toggles: Default::default(),
             triggers: crate::triggers::Triggers::new(crate::triggers::base()),
@@ -734,7 +741,7 @@ impl Live {
                 *v = (*v).max(*value);
                 self.release(false);
             }
-            Call::Present { resources, .. } => {
+            Call::Present { resources, planes, .. } => {
                 // victory-gpu: what a queue still holds at a present runs now, whatever it waits
                 // for (a wait is not kept across frames).
                 let t0 = crate::tick::Tick::now();
@@ -749,7 +756,7 @@ impl Live {
                     self.obj(r, seq);
                 }
                 let t0 = crate::tick::Tick::now();
-                self.present(resources);
+                self.present(resources, *planes);
                 self.be.pf("present: total of present()", t0);
                 crate::lat::ev("shown", self.stats.presents, 0);
                 let t0 = crate::tick::Tick::now();
@@ -1112,6 +1119,7 @@ impl Live {
                                 && layout[1] == 31
                             {
                                 self.present_hint = Some(resource);
+                                self.display_now.push(resource);
                             }
                         }
                     }
